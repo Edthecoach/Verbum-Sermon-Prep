@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Sun,
   Moon,
@@ -11,16 +11,23 @@ import {
   Smartphone,
   Monitor,
   CheckCircle2,
+  Calendar,
 } from "lucide-react";
 import {
   db,
   initializeDatabase,
   createTemplateSermonDocument,
+  buildManuscriptFromBlocks,
   type SermonDocument,
   type OutlineBlock,
   type SermonRecording,
   type PreachingMode,
+  type SermonScheduleLink,
 } from "./db/db";
+import {
+  getLiturgicalDayInfo,
+  parseDateIso,
+} from "./data/liturgicalCalendar";
 import { ScriptureDesk } from "./components/ScriptureDesk";
 import {
   HomileticEditor,
@@ -30,6 +37,7 @@ import { PulpitView } from "./components/PulpitView";
 import { MobileRemoteView } from "./components/MobileRemoteView";
 import { AudioTranscriptionModal } from "./components/AudioTranscriptionModal";
 import { HowToUseModal } from "./components/HowToUseModal";
+import { LiturgicalCalendarOverlay } from "./components/LiturgicalCalendarOverlay";
 
 /**
  * Generates a valid minimal 1-second WAV base64 audio buffer as a fallback
@@ -79,6 +87,17 @@ export default function App() {
   const [isReady, setIsReady] = useState<boolean>(false);
   const [sermons, setSermons] = useState<SermonDocument[]>([]);
   const [activeSermonId, setActiveSermonId] = useState<string>("");
+  const [scheduleLinks, setScheduleLinks] = useState<SermonScheduleLink[]>([]);
+
+  // Liturgical Calendar Overlay state
+  const [isLiturgicalOverlayOpen, setIsLiturgicalOverlayOpen] =
+    useState<boolean>(false);
+  const [calendarInitialDateIso, setCalendarInitialDateIso] = useState<
+    string | undefined
+  >(undefined);
+
+  // Today's liturgical season context for top bar
+  const todayLiturgicalInfo = useMemo(() => getLiturgicalDayInfo(new Date()), []);
 
   // Theme State: "light" (Swiss Light) vs "dark" (OLED Dark)
   const [themeMode, setThemeMode] = useState<"light" | "dark">(() => {
@@ -131,7 +150,7 @@ export default function App() {
     timestamp: number;
   } | null>(null);
 
-  // Subtle toast banner when a Scripture Card is inserted or jumped to
+  // Subtle toast banner when a Scripture Card is inserted, jumped to, or linked on the calendar
   const [navNotice, setNavNotice] = useState<string | null>(null);
 
   const showNotice = (msg: string) => {
@@ -164,11 +183,12 @@ export default function App() {
   useEffect(() => {
     async function boot() {
       await initializeDatabase();
-      const loadedSermons = await db.sermons
-        .orderBy("updatedAt")
-        .reverse()
-        .toArray();
+      const [loadedSermons, loadedSchedule] = await Promise.all([
+        db.sermons.orderBy("updatedAt").reverse().toArray(),
+        db.liturgicalSchedule.orderBy("dateIso").toArray(),
+      ]);
       setSermons(loadedSermons);
+      setScheduleLinks(loadedSchedule);
       if (loadedSermons.length > 0) {
         setActiveSermonId(loadedSermons[0].id);
       }
@@ -189,6 +209,116 @@ export default function App() {
   const activeSermon =
     sermons.find((s) => s.id === activeSermonId) || sermons[0] || null;
 
+  // Compute scheduled liturgical dates for the currently active sermon
+  const activeSermonScheduledDates = useMemo(() => {
+    if (!activeSermon) return [];
+    return scheduleLinks
+      .filter((l) => l.sermonId === activeSermon.id)
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+      .map((l) => {
+        const info = getLiturgicalDayInfo(l.dateIso);
+        return {
+          dateIso: l.dateIso,
+          formattedDate: parseDateIso(l.dateIso).toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          }),
+          observanceName: info.observanceName,
+          seasonName: info.season.shortName,
+          seasonColorHex: info.colorSwatchOverrideHex || info.season.swatchHex,
+          serviceLabel: l.serviceLabel,
+        };
+      });
+  }, [activeSermon, scheduleLinks]);
+
+  const handleOpenLiturgicalCalendar = (dateIso?: string) => {
+    setCalendarInitialDateIso(dateIso);
+    setIsLiturgicalOverlayOpen(true);
+  };
+
+  const handleLinkSermonToDate = async (
+    dateIso: string,
+    sermonId: string,
+    serviceLabel: string
+  ) => {
+    const newLink: SermonScheduleLink = {
+      id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dateIso,
+      sermonId,
+      serviceLabel,
+      updatedAt: Date.now(),
+    };
+    await db.liturgicalSchedule.put(newLink);
+    setScheduleLinks((prev) =>
+      [...prev, newLink].sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+    );
+    const linked = sermons.find((s) => s.id === sermonId);
+    showNotice(
+      `Linked "${linked?.title || "Sermon"}" to ${dateIso}`
+    );
+  };
+
+  const handleUnlinkSchedule = async (linkId: string) => {
+    await db.liturgicalSchedule.delete(linkId);
+    setScheduleLinks((prev) => prev.filter((l) => l.id !== linkId));
+    showNotice("Removed sermon link from calendar date");
+  };
+
+  const handleCreateAndLinkSermon = async (params: {
+    dateIso: string;
+    observanceName: string;
+    seasonName: string;
+    primaryText: string;
+    preachingMode: PreachingMode;
+    serviceLabel: string;
+  }) => {
+    const baseDoc = createTemplateSermonDocument(
+      params.preachingMode,
+      params.primaryText
+    );
+    const customTitle = `${params.observanceName}: ${params.primaryText}`;
+    const customBigIdea = `Prepared for ${params.observanceName} (${params.seasonName}) from ${params.primaryText} (KJV).`;
+    const customDoc: SermonDocument = {
+      ...baseDoc,
+      title: customTitle,
+      primaryText: params.primaryText,
+      bigIdea: customBigIdea,
+      manuscript: buildManuscriptFromBlocks(
+        customTitle,
+        params.primaryText,
+        customBigIdea,
+        baseDoc.blocks
+      ),
+      updatedAt: Date.now(),
+    };
+
+    await db.sermons.put(customDoc);
+    setSermons((prev) => [customDoc, ...prev]);
+    setActiveSermonId(customDoc.id);
+
+    const newLink: SermonScheduleLink = {
+      id: `sched-${Date.now()}`,
+      dateIso: params.dateIso,
+      sermonId: customDoc.id,
+      serviceLabel: params.serviceLabel,
+      notes: `${params.seasonName} · ${params.observanceName}`,
+      updatedAt: Date.now(),
+    };
+    await db.liturgicalSchedule.put(newLink);
+    setScheduleLinks((prev) =>
+      [...prev, newLink].sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+    );
+
+    setActiveView("desk");
+    setEditorMode("outline");
+    setMobileColumnTab("editor");
+    setExternalJumpRef({ ref: params.primaryText, timestamp: Date.now() });
+    showNotice(
+      `Created & linked sermon for ${params.observanceName} (${params.dateIso})`
+    );
+  };
+
   const handleUpdateSermon = async (updated: SermonDocument) => {
     await db.sermons.put(updated);
     setSermons((prev) =>
@@ -207,6 +337,14 @@ export default function App() {
   const handleDeleteSermon = async (id: string) => {
     if (sermons.length <= 1) return;
     await db.sermons.delete(id);
+    // Clean up any calendar links pointing to the deleted sermon
+    const orphanedIds = scheduleLinks
+      .filter((l) => l.sermonId === id)
+      .map((l) => l.id);
+    if (orphanedIds.length > 0) {
+      await db.liturgicalSchedule.bulkDelete(orphanedIds);
+      setScheduleLinks((prev) => prev.filter((l) => l.sermonId !== id));
+    }
     const remaining = sermons.filter((s) => s.id !== id);
     setSermons(remaining);
     if (activeSermonId === id && remaining.length > 0) {
@@ -224,7 +362,7 @@ export default function App() {
     }
   };
 
-  // Cross-column navigation: clicking any Scripture reference in the Editor jumps the KJV Reader
+  // Cross-column navigation: clicking any Scripture reference in the Editor or Calendar jumps the KJV Reader
   const handleNavigateToScriptureRef = (ref: string) => {
     if (!ref.trim()) return;
     setActiveView("desk");
@@ -236,7 +374,7 @@ export default function App() {
     showNotice(`Jumped KJV Reader to ${ref.trim()}`);
   };
 
-  // One-click "Insert Scripture Card into Manuscript" action from KJV Reader or TSK panel
+  // One-click "Insert Scripture Card into Manuscript" action from KJV Reader, TSK, or Liturgical Calendar
   const handleInsertScriptureCard = async (
     ref: string,
     text: string,
@@ -436,44 +574,44 @@ export default function App() {
 
           {/* Desktop Column Focus Switcher: Split Desk | KJV Full | Editor Full */}
           <div
-            className="hidden lg:flex items-center bg-neutral-100 dark:bg-neutral-900 p-0.5 rounded border border-neutral-200 dark:border-neutral-800"
+            className="hidden xl:flex items-center bg-neutral-100 dark:bg-neutral-900 p-0.5 rounded border border-neutral-200 dark:border-neutral-800"
             title="Switch between side-by-side Split Desk, full-width KJV Reader, or full-width Sermon Editor"
           >
             <button
               type="button"
               onClick={() => setDeskLayoutMode("split")}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`px-2 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
                 deskLayoutMode === "split"
                   ? "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-amber-400 shadow-2xs"
                   : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
               }`}
             >
               <Columns2 className="w-3 h-3" />
-              <span>Split Desk</span>
+              <span>Split</span>
             </button>
             <button
               type="button"
               onClick={() => setDeskLayoutMode("scripture")}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`px-2 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
                 deskLayoutMode === "scripture"
                   ? "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-amber-400 shadow-2xs"
                   : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
               }`}
             >
               <PanelLeft className="w-3 h-3" />
-              <span>KJV Focus</span>
+              <span>KJV</span>
             </button>
             <button
               type="button"
               onClick={() => setDeskLayoutMode("editor")}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`px-2 py-1 text-[11px] font-medium rounded flex items-center gap-1 whitespace-nowrap transition-colors ${
                 deskLayoutMode === "editor"
                   ? "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-amber-400 shadow-2xs"
                   : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
               }`}
             >
               <PanelRight className="w-3 h-3" />
-              <span>Editor Focus</span>
+              <span>Editor</span>
             </button>
           </div>
         </div>
@@ -531,18 +669,36 @@ export default function App() {
             className="px-2.5 py-1.5 rounded text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-900 dark:hover:text-white transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
           >
             <Mic className="w-3.5 h-3.5" />
-            <span>5. Audio &amp; Transcript</span>
+            <span>5. Audio</span>
           </button>
         </nav>
 
-        {/* Right: Remote, Guide, Theme Toggle & Primary Launch Pulpit CTA */}
+        {/* Right: Liturgical Calendar Overlay, Remote, Guide, Theme Toggle & Launch Pulpit */}
         <div className="flex items-center gap-2 shrink-0">
           {navNotice && (
-            <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
+            <div className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
               <CheckCircle2 className="w-3 h-3 shrink-0" />
               <span>{navNotice}</span>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => handleOpenLiturgicalCalendar()}
+            title={`Open Liturgical Year Calendar Overlay — Current Season: ${todayLiturgicalInfo.season.name} (${todayLiturgicalInfo.lectionaryYear})`}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 rounded border border-neutral-300 dark:border-neutral-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Calendar className="w-3.5 h-3.5 text-neutral-800 dark:text-amber-400" />
+            <span>Liturgical Year</span>
+            <span className="hidden sm:inline text-neutral-400 dark:text-neutral-600">
+              ·
+            </span>
+            <span
+              className={`hidden sm:inline ${todayLiturgicalInfo.season.textAccentClass}`}
+            >
+              {todayLiturgicalInfo.season.shortName}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -561,7 +717,7 @@ export default function App() {
             className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 rounded border border-neutral-200 dark:border-neutral-800 transition-colors whitespace-nowrap"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">How to Use</span>
+            <span className="hidden lg:inline">Guide</span>
           </button>
 
           <button
@@ -577,12 +733,12 @@ export default function App() {
             {themeMode === "light" ? (
               <>
                 <Moon className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">OLED Dark</span>
+                <span className="hidden lg:inline">OLED</span>
               </>
             ) : (
               <>
                 <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden sm:inline">Swiss Light</span>
+                <span className="hidden lg:inline">Swiss</span>
               </>
             )}
           </button>
@@ -592,7 +748,7 @@ export default function App() {
             onClick={() => setActiveView("pulpit")}
             className="px-3.5 py-1.5 text-xs font-semibold text-white dark:text-black bg-neutral-900 dark:bg-amber-400 rounded hover:bg-neutral-800 dark:hover:bg-amber-300 transition-colors whitespace-nowrap shrink-0"
           >
-            Launch Lectern Pulpit
+            Launch Pulpit
           </button>
         </div>
       </header>
@@ -648,6 +804,14 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleOpenLiturgicalCalendar()}
+            className="px-2 py-1 text-xs font-medium border border-neutral-300 dark:border-neutral-700 rounded bg-white dark:bg-black text-neutral-800 dark:text-neutral-200 whitespace-nowrap flex items-center gap-1"
+          >
+            <Calendar className="w-3 h-3" />
+            <span>Calendar</span>
+          </button>
           <button
             type="button"
             onClick={() => setIsAudioModalOpen(true)}
@@ -716,9 +880,35 @@ export default function App() {
             activeEditorMode={editorMode}
             onChangeEditorMode={setEditorMode}
             onNavigateToScriptureRef={handleNavigateToScriptureRef}
+            scheduledDates={activeSermonScheduledDates}
+            onOpenLiturgicalCalendar={handleOpenLiturgicalCalendar}
           />
         </div>
       </main>
+
+      {/* Liturgical Year & Preaching Calendar Overlay */}
+      <LiturgicalCalendarOverlay
+        isOpen={isLiturgicalOverlayOpen}
+        onClose={() => setIsLiturgicalOverlayOpen(false)}
+        allSermons={sermons}
+        activeSermonId={activeSermon.id}
+        scheduleLinks={scheduleLinks}
+        initialDateIso={calendarInitialDateIso}
+        onLinkSermonToDate={handleLinkSermonToDate}
+        onUnlinkSchedule={handleUnlinkSchedule}
+        onOpenSermonInEditor={(sermonId) => {
+          setActiveSermonId(sermonId);
+          setActiveView("desk");
+          setMobileColumnTab("editor");
+        }}
+        onLaunchSermonInPulpit={(sermonId) => {
+          setActiveSermonId(sermonId);
+          setActiveView("pulpit");
+        }}
+        onCreateAndLinkSermon={handleCreateAndLinkSermon}
+        onJumpToScriptureRef={handleNavigateToScriptureRef}
+        onInsertScriptureCard={handleInsertScriptureCard}
+      />
 
       {/* Post-Sermon Audio Capture, Transcription & Homiletical Delivery Comparison Modal */}
       <AudioTranscriptionModal
@@ -742,6 +932,7 @@ export default function App() {
           if (deskLayoutMode === "editor") setDeskLayoutMode("split");
         }}
         onOpenEditorStep={(stepMode) => handleSelectEditorStep(stepMode)}
+        onOpenLiturgicalCalendar={() => handleOpenLiturgicalCalendar()}
         onLaunchPulpit={() => setActiveView("pulpit")}
         onOpenAudioModal={() => setIsAudioModalOpen(true)}
         onOpenRemoteView={() => setActiveView("remote")}

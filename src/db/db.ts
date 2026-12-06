@@ -141,6 +141,15 @@ export interface MemoryVerse {
   addedAt: number;
 }
 
+export interface SermonScheduleLink {
+  id: string;
+  dateIso: string; // YYYY-MM-DD
+  sermonId: string;
+  serviceLabel: string; // e.g., "Sunday Morning", "Christmas Eve"
+  notes?: string;
+  updatedAt: number;
+}
+
 export class VerbumDatabase extends Dexie {
   verses!: Table<KJVerseRecord, string>;
   highlights!: Table<VerseHighlight, string>;
@@ -148,6 +157,7 @@ export class VerbumDatabase extends Dexie {
   sermons!: Table<SermonDocument, string>;
   recordings!: Table<SermonRecording, string>;
   memoryDeck!: Table<MemoryVerse, string>;
+  liturgicalSchedule!: Table<SermonScheduleLink, string>;
 
   constructor() {
     super("VerbumHomileticDB");
@@ -165,6 +175,15 @@ export class VerbumDatabase extends Dexie {
       sermons: "id, title, preachingMode, updatedAt",
       recordings: "id, sermonId, createdAt",
       memoryDeck: "verseId, book, masteryCount, lastReviewedAt, addedAt",
+    });
+    this.version(3).stores({
+      verses: "id, book, [book+chapter], chapter, verse",
+      highlights: "verseId, color, updatedAt",
+      marginNotes: "id, verseId, [book+chapter], updatedAt",
+      sermons: "id, title, preachingMode, updatedAt",
+      recordings: "id, sermonId, createdAt",
+      memoryDeck: "verseId, book, masteryCount, lastReviewedAt, addedAt",
+      liturgicalSchedule: "id, dateIso, sermonId, updatedAt",
     });
   }
 }
@@ -450,6 +469,53 @@ export async function initializeDatabase(): Promise<void> {
     if (seedRecords.length > 0) {
       await db.memoryDeck.bulkPut(seedRecords);
     }
+  }
+
+  const scheduleCount = await db.liturgicalSchedule.count();
+  if (scheduleCount === 0) {
+    const today = new Date();
+    const daysUntilSunday = (7 - today.getDay()) % 7;
+    const nextSunday = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() + daysUntilSunday,
+      12,
+      0,
+      0,
+      0
+    );
+    const followingSunday = new Date(
+      nextSunday.getFullYear(),
+      nextSunday.getMonth(),
+      nextSunday.getDate() + 7,
+      12,
+      0,
+      0,
+      0
+    );
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
+
+    await db.liturgicalSchedule.bulkPut([
+      {
+        id: "sched-initial-1",
+        dateIso: fmt(nextSunday),
+        sermonId: "sermon-romans-8-sovereign-grace",
+        serviceLabel: "Sunday Morning",
+        notes: "Primary Lord's Day pulpit exposition",
+        updatedAt: Date.now(),
+      },
+      {
+        id: "sched-initial-2",
+        dateIso: fmt(followingSunday),
+        sermonId: "sermon-john-3-16-textual",
+        serviceLabel: "Sunday Morning",
+        notes: "Following Lord's Day textual proclamation",
+        updatedAt: Date.now(),
+      },
+    ]);
   }
 }
 

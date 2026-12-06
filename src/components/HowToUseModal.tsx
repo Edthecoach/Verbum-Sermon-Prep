@@ -17,6 +17,7 @@ interface HowToUseModalProps {
   onClose: () => void;
   onJumpToDesk: () => void;
   onOpenEditorStep?: (mode: "rough_draft" | "outline" | "manuscript") => void;
+  onOpenLiturgicalCalendar?: () => void;
   onLaunchPulpit: () => void;
   onOpenAudioModal: () => void;
   onOpenRemoteView: () => void;
@@ -38,6 +39,7 @@ export const HowToUseModal: React.FC<HowToUseModalProps> = ({
   onClose,
   onJumpToDesk,
   onOpenEditorStep,
+  onOpenLiturgicalCalendar,
   onLaunchPulpit,
   onOpenAudioModal,
   onOpenRemoteView,
@@ -114,10 +116,12 @@ export const HowToUseModal: React.FC<HowToUseModalProps> = ({
         "Switch to '3. Manuscript' (or click 'Sync Outline → Manuscript') to write your spoken pulpit prose with live word count and 130 WPM time estimates.",
       ],
       proTip:
-        "Use the top 'Split Desk | KJV Focus | Editor Focus' layout toggle to expand the editor to 100% screen width while writing.",
-      actionLabel: "Open 2. Outline Editor",
+        "Open 'Liturgical Year' in the top bar to overlay Advent, Christmas, Epiphany, Lent, Holy Week, Eastertide, Pentecost, and Ordinary Time onto your preaching calendar, link manuscripts to upcoming Sundays, and explore seasonal KJV passages.",
+      actionLabel: "Open Liturgical Year Calendar",
       onAction: () => {
-        if (onOpenEditorStep) {
+        if (onOpenLiturgicalCalendar) {
+          onOpenLiturgicalCalendar();
+        } else if (onOpenEditorStep) {
           onOpenEditorStep("outline");
         } else {
           onJumpToDesk();

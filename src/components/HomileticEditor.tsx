@@ -21,6 +21,7 @@ import {
   Quote,
   Flame,
   ArrowUpRight,
+  Calendar,
 } from "lucide-react";
 import {
   buildManuscriptFromBlocks,
@@ -43,6 +44,15 @@ interface HomileticEditorProps {
   activeEditorMode?: EditorSubMode;
   onChangeEditorMode?: (mode: EditorSubMode) => void;
   onNavigateToScriptureRef?: (ref: string) => void;
+  scheduledDates?: {
+    dateIso: string;
+    formattedDate: string;
+    observanceName: string;
+    seasonName: string;
+    seasonColorHex: string;
+    serviceLabel: string;
+  }[];
+  onOpenLiturgicalCalendar?: (dateIso?: string) => void;
 }
 
 interface GeneratedOutlineResponse {
@@ -158,6 +168,8 @@ export const HomileticEditor: React.FC<HomileticEditorProps> = ({
   activeEditorMode,
   onChangeEditorMode,
   onNavigateToScriptureRef,
+  scheduledDates,
+  onOpenLiturgicalCalendar,
 }) => {
   const [internalEditorMode, setInternalEditorMode] =
     useState<EditorSubMode>("outline");
@@ -927,6 +939,57 @@ export const HomileticEditor: React.FC<HomileticEditorProps> = ({
             <span>~{estimatedMinutes} min pulpit delivery</span>
           </div>
         </div>
+
+        {/* Row 4: Liturgical Schedule Overlay Link */}
+        {onOpenLiturgicalCalendar && (
+          <div className="pt-2 border-t border-neutral-200/80 dark:border-neutral-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            {scheduledDates && scheduledDates.length > 0 ? (
+              <div className="flex items-center gap-2 flex-wrap text-neutral-600 dark:text-neutral-300">
+                <span
+                  className="inline-block w-2.5 h-1 shrink-0"
+                  style={{ backgroundColor: scheduledDates[0].seasonColorHex }}
+                />
+                <span className="font-semibold text-neutral-900 dark:text-white">
+                  Scheduled:
+                </span>
+                <span className="font-mono-tabular">
+                  {scheduledDates[0].formattedDate}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{scheduledDates[0].observanceName}</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-neutral-500 dark:text-neutral-400">
+                  {scheduledDates[0].seasonName} ({scheduledDates[0].serviceLabel})
+                </span>
+                {scheduledDates.length > 1 && (
+                  <span className="text-neutral-500 dark:text-neutral-400 font-mono-tabular">
+                    +{scheduledDates.length - 1} more
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400">
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>Not yet linked to a liturgical Sunday or feast date</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                onOpenLiturgicalCalendar(scheduledDates?.[0]?.dateIso)
+              }
+              className="text-xs font-medium text-neutral-800 dark:text-amber-400 hover:underline underline-offset-4 whitespace-nowrap shrink-0 flex items-center gap-1"
+            >
+              <span>
+                {scheduledDates && scheduledDates.length > 0
+                  ? "Liturgical Calendar"
+                  : "Link to Liturgical Calendar"}
+              </span>
+              <ArrowUpRight className="w-3 h-3" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Toast Notification Banner */}
